@@ -7,6 +7,7 @@ import org.springframework.stereotype.Component;
 import ru.citeck.ecos.model.lib.workspace.WorkspaceService;
 import ru.citeck.ecos.records3.record.atts.value.AttValueCtx;
 import ru.citeck.ecos.records3.record.mixin.AttMixin;
+import ru.citeck.ecos.uiserv.app.common.utils.WorkspaceScopingUtils;
 import ru.citeck.ecos.uiserv.domain.board.api.records.BoardRecordsDao;
 import ru.citeck.ecos.uiserv.domain.board.dto.BoardWithMeta;
 import ru.citeck.ecos.uiserv.domain.board.service.BoardService;
@@ -59,13 +60,18 @@ public class BoardMixin implements AttMixin {
         switch (attribute) {
             case BOARDS:
                 List<BoardWithMeta> list = boardService.getBoardsForJournal(attValueCtx.getLocalId());
-                return list.stream().map(board -> {
-                    var boardLocalId = workspaceService.addWsPrefixToId(
-                        board.getBoardDef().getId(),
+                return list.stream()
+                    .filter(board -> WorkspaceScopingUtils.isArtifactReadable(
+                        workspaceService,
                         board.getBoardDef().getWorkspace()
-                    );
-                    return EntityRef.create(AppName.UISERV, BoardRecordsDao.ID, boardLocalId);
-                }).collect(Collectors.toList());
+                    ))
+                    .map(board -> {
+                        var boardLocalId = workspaceService.addWsPrefixToId(
+                            board.getBoardDef().getId(),
+                            board.getBoardDef().getWorkspace()
+                        );
+                        return EntityRef.create(AppName.UISERV, BoardRecordsDao.ID, boardLocalId);
+                    }).collect(Collectors.toList());
             default: {
                 log.warn("Unpredictable attribute {}", path);
                 return null;
