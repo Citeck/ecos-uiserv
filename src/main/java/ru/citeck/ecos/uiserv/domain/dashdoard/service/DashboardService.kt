@@ -192,6 +192,21 @@ class DashboardService(
     }
 
     fun saveDashboard(dashboard: DashboardDto): DashboardDto {
+        val fixedDto = prepareDashboardForSave(dashboard)
+        val entityBefore = findEntityForDto(fixedDto)
+        return persistDashboard(fixedDto, entityBefore)
+    }
+
+    fun saveDashboardIfNotUserModified(dashboard: DashboardDto): Optional<DashboardDto> {
+        val fixedDto = prepareDashboardForSave(dashboard)
+        val entityBefore = findEntityForDto(fixedDto)
+        if (entityBefore != null && isUserModified(entityBefore)) {
+            return Optional.empty()
+        }
+        return Optional.of(persistDashboard(fixedDto, entityBefore))
+    }
+
+    private fun prepareDashboardForSave(dashboard: DashboardDto): DashboardDto {
         var fixedDto = updateAuthority(dashboard)
 
         if (fixedDto.workspace.isEmpty() &&
@@ -205,8 +220,13 @@ class DashboardService(
         if (fixedDto.workspace == DEFAULT_WORKSPACE_ID) {
             fixedDto = fixedDto.copy().withWorkspace("").build()
         }
+        return fixedDto
+    }
 
-        val entityBefore = findEntityForDto(fixedDto)
+    private fun persistDashboard(
+        fixedDto: DashboardDto,
+        entityBefore: DashboardEntity?
+    ): DashboardDto {
         val valueBefore = Optional.ofNullable(entityBefore)
             .map { entity: DashboardEntity -> this.mapToDto(entity) }
             .orElse(null)
@@ -218,6 +238,16 @@ class DashboardService(
             listener.accept(valueBefore, result)
         }
         return result
+    }
+
+    private fun isUserModified(entity: DashboardEntity): Boolean {
+        val systemUser = AuthContext.SYSTEM_AUTH.getUser()
+        val modifier = entity.lastModifiedBy
+        if (!modifier.isNullOrBlank()) {
+            return systemUser != modifier
+        }
+        val creator = entity.createdBy
+        return !creator.isNullOrBlank() && systemUser != creator
     }
 
     private fun updateAuthority(dashboard: DashboardDto): DashboardDto {

@@ -23,19 +23,54 @@ import java.util.function.BiConsumer;
 @RequiredArgsConstructor
 public class DashboardArtifactHandler implements WsAwareArtifactHandler<DashboardDto> {
 
+    private static final String ORGSTRUCTURE_DASHBOARD_ID = "orgstructure-dashboard";
+    private static final String DEFAULT_WORKSPACE_ID = "default";
+    private static final String SOURCE_TYPE_APPLICATION = "APPLICATION";
+
     private final DashboardService dashboardService;
     private final WorkspaceService workspaceService;
 
     @Override
     public void deployArtifact(@NotNull DashboardDto module, @NotNull String workspace) {
         log.info("Dashboard artifact received: {} {}", module.getId(), module.getTypeRef());
-        Set<EntityRef> coDeployedRefs = new HashSet<>(ArtifactDeployMeta.getThreadMeta().getCoDeployedArtifacts());
+        ArtifactDeployMeta deployMeta = ArtifactDeployMeta.getThreadMeta();
+        Set<EntityRef> coDeployedRefs = new HashSet<>(deployMeta.getCoDeployedArtifacts());
         AuthContext.runAsSystemJ(() -> {
             DashboardDto bound = DashboardWorkspaceRefs.rewrite(module, ref ->
                 WorkspaceServiceExtensionsKt.bindRefToWorkspace(workspaceService, ref, workspace, coDeployedRefs)
             );
-            dashboardService.saveDashboard(bound.copy().withWorkspace(workspace).build());
+            DashboardDto toSave = bound.copy().withWorkspace(workspace).build();
+            if (shouldPreserveUserEditsOnDeploy(toSave, deployMeta)) {
+                boolean saved = dashboardService.saveDashboardIfNotUserModified(toSave).isPresent();
+                if (!saved) {
+                    log.info(
+                        "Preserving user-customized global dashboard '{}' during {} deploy",
+                        toSave.getId(),
+                        deployMeta.getSourceType()
+                    );
+                }
+                return;
+            }
+            dashboardService.saveDashboard(toSave);
         });
+    }
+
+    private boolean shouldPreserveUserEditsOnDeploy(
+        DashboardDto dashboard,
+        ArtifactDeployMeta deployMeta
+    ) {
+        if (!ORGSTRUCTURE_DASHBOARD_ID.equals(dashboard.getId())) {
+            return false;
+        }
+        if (!isGlobalWorkspace(dashboard.getWorkspace()) || !dashboard.getAuthority().isBlank()) {
+            return false;
+        }
+        String sourceType = deployMeta.getSourceType();
+        return sourceType == null || sourceType.isBlank() || SOURCE_TYPE_APPLICATION.equals(sourceType);
+    }
+
+    private boolean isGlobalWorkspace(String workspace) {
+        return workspace == null || workspace.isBlank() || DEFAULT_WORKSPACE_ID.equals(workspace);
     }
 
     @Override

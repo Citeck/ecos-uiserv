@@ -295,6 +295,39 @@ class DashboardRecordsTest {
             "orgstructure-dashboard"
         )
 
+        val dashboard = dashboardService.getDashboardById("orgstructure-dashboard", "").orElseThrow()
+        val config = dashboard.config.getData().asJson()
+        assertThat(config.has("layouts")).isFalse()
+        assertThat(config.has("mobile")).isFalse()
+        assertThat(config.path("version").asText()).isEqualTo("v2")
+        assertThat(config.at("/v2/desktop/0/id").asText()).isEqualTo("layout_8778ea07-af49-4075-a664-2ac04aeacf3b")
+        assertThat(config.at("/v2/desktop/0/columns/0/widgets/0").asText()).isEqualTo("d25c721c-e391-4ec9-894c-226d5e363964")
+        assertThat(config.at("/v2/mobile/0/id").asText()).isEqualTo("layout_3aad577a-93dc-46e1-8c4f-2604594388f5")
+        assertThat(config.at("/v2/mobile/0/columns/0/widgets/0").asText()).isEqualTo("d25c721c-e391-4ec9-894c-226d5e363964")
+
+        val widget = config.at("/v2/widgets/0")
+        assertThat(widget.path("id").asText()).isEqualTo("d25c721c-e391-4ec9-894c-226d5e363964")
+        assertThat(widget.at("/props/id").asText()).isEqualTo("d25c721c-e391-4ec9-894c-226d5e363964")
+        assertThat(widget.path("name").asText()).isEqualTo("html")
+
+        val widgetConfig = widget.at("/props/config")
+        assertThat(widgetConfig.path("isWysiwygMode").asBoolean()).isFalse()
+        assertThat(widgetConfig.at("/title/ru").asText()).isEqualTo("Профиль")
+        assertThat(widgetConfig.at("/title/en").asText()).isEqualTo("Profile")
+
+        val ruHtml = widgetConfig.at("/htmlString/ru").asText()
+        val enHtml = widgetConfig.at("/htmlString/en").asText()
+        assertThat(ruHtml)
+            .contains("<svg")
+            .contains("Пользователь не выбран")
+            .contains("← Выберите пользователя в оргструктуре слева — здесь откроется его профиль")
+            .doesNotContain("{", "}")
+        assertThat(enHtml)
+            .contains("<svg")
+            .contains("No user selected")
+            .contains("← Select a user in the organizational structure on the left — their profile will open here")
+            .doesNotContain("{", "}")
+
         // The dashboard belongs to the orgstructure page and is not found outside its scope
         queryDashAndExpectId(
             createDashQuery {

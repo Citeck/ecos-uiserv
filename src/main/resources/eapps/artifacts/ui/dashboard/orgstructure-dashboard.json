@@ -6,85 +6,7 @@
   "scope": "orgstructure",
   "priority": 0,
   "config": {
-    "layouts": [
-      {
-        "id": "layout_8778ea07-af49-4075-a664-2ac04aeacf3b",
-        "tab": {
-          "label": {
-            "ru": "Оргструктура",
-            "en": "Orgstructure"
-          },
-          "idLayout": "layout_8778ea07-af49-4075-a664-2ac04aeacf3b"
-        },
-        "type": "1-column",
-        "columns": [
-          {
-            "widgets": [
-              {
-                "dndId": "b4aa3038-4454-414c-ad42-c1fa02c99050",
-                "name": "html",
-                "label": "HTML",
-                "id": "d25c721c-e391-4ec9-894c-226d5e363964",
-                "props": {
-                  "id": "d25c721c-e391-4ec9-894c-226d5e363964",
-                  "config": {
-                    "title": {
-                      "ru": "Профиль пользователя",
-                      "en": "User profile"
-                    },
-                    "htmlString": {
-                      "ru": "<div style=\"text-align: center; font-weight: 700; color: #767676;\">Откройте профиль пользователя</div>",
-                      "en": "<div style=\"text-align: center; font-weight: 700; color: #767676;\">Open a user profile</div>"
-                    },
-                    "isWysiwygMode": false
-                  }
-                },
-                "description": "Оргструктура"
-              }
-            ]
-          }
-        ]
-      }
-    ],
-    "mobile": [
-      {
-        "id": "layout_3aad577a-93dc-46e1-8c4f-2604594388f5",
-        "tab": {
-          "label": {
-            "ru": "Оргструктура",
-            "en": "Orgstructure"
-          },
-          "idLayout": "layout_3aad577a-93dc-46e1-8c4f-2604594388f5"
-        },
-        "type": "mobile",
-        "columns": [
-          {
-            "widgets": [
-              {
-                "dndId": "fae2c914-fae1-465a-8600-8e2df00de704",
-                "name": "html",
-                "label": "HTML",
-                "id": "d25c721c-e391-4ec9-894c-226d5e363964",
-                "props": {
-                  "id": "d25c721c-e391-4ec9-894c-226d5e363964",
-                  "config": {
-                    "title": {
-                      "ru": "Профиль пользователя",
-                      "en": "User profile"
-                    },
-                    "htmlString": {
-                      "ru": "<div style=\"text-align: center; font-weight: 700; color: #767676;\">Откройте профиль пользователя</div>",
-                      "en": "<div style=\"text-align: center; font-weight: 700; color: #767676;\">Open a user profile</div>"
-                    },
-                    "isWysiwygMode": false
-                  }
-                }
-              }
-            ]
-          }
-        ]
-      }
-    ],
+    "version": "v2",
     "v2": {
       "widgets": [
         {
@@ -98,12 +20,12 @@
               "widgetDisplayCondition": null,
               "elementsDisplayCondition": {},
               "title": {
-                "ru": "Профиль пользователя",
-                "en": "User profile"
+                "ru": "Профиль",
+                "en": "Profile"
               },
               "htmlString": {
-                "ru": "<div style=\"text-align: center; font-weight: 700; color: #767676;\">Откройте профиль пользователя</div>",
-                "en": "<div style=\"text-align: center; font-weight: 700; color: #767676;\">Open a user profile</div>"
+                "ru": "<div style=\"display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 48px 24px;\"><svg width=\"40\" height=\"40\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#b0b0b0\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" style=\"margin-bottom: 12px;\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"7\" r=\"3.5\"></circle><path d=\"M5 20c0-3.87 3.13-7 7-7s7 3.13 7 7\"></path></svg><div style=\"font-size: 16px; font-weight: 600; color: #333333; margin-bottom: 8px;\">Пользователь не выбран</div><div style=\"font-size: 14px; color: #767676; max-width: 360px; line-height: 1.5;\">← Выберите пользователя в оргструктуре слева — здесь откроется его профиль</div></div>",
+                "en": "<div style=\"display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 48px 24px;\"><svg width=\"40\" height=\"40\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#b0b0b0\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" style=\"margin-bottom: 12px;\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"7\" r=\"3.5\"></circle><path d=\"M5 20c0-3.87 3.13-7 7-7s7 3.13 7 7\"></path></svg><div style=\"font-size: 16px; font-weight: 600; color: #333333; margin-bottom: 8px;\">No user selected</div><div style=\"font-size: 14px; color: #767676; max-width: 360px; line-height: 1.5;\">← Select a user in the organizational structure on the left — their profile will open here</div></div>"
               },
               "isWysiwygMode": false
             }
@@ -147,8 +69,7 @@
           ]
         }
       ]
-    },
-    "version": "v2"
+    }
   },
   "attributes": {}
 }
