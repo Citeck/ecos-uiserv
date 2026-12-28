@@ -179,8 +179,13 @@ class MenuRecords(
     }
 
     override fun delete(recordId: String): DelStatus {
-        menuService.delete(workspaceService.convertToIdInWs(recordId))
-        return DelStatus.OK
+        val idInWs = workspaceService.convertToIdInWs(recordId)
+        menuService.delete(idInWs)
+        return if (menuService.isDefaultMenu(idInWs.id)) {
+            DelStatus.PROTECTED
+        } else {
+            DelStatus.OK
+        }
     }
 
     @Autowired(required = false)
@@ -232,9 +237,9 @@ class MenuRecords(
         }
 
         fun getPermissions(): MenuPermissions {
-            return MenuPermissions(
-                model.id.isNotBlank() && !isDefaultMenu() && menuService.canWriteToWorkspace(model.workspace)
-            )
+            val readable = model.id.isNotBlank()
+            val editable = readable && !isDefaultMenu() && menuService.canWriteToWorkspace(model.workspace)
+            return MenuPermissions(readable, editable)
         }
 
         fun getModuleId(): String {
@@ -350,12 +355,18 @@ class MenuRecords(
         }
     }
 
-    class MenuPermissions internal constructor(var editable: Boolean) : AttValue {
+    class MenuPermissions internal constructor(
+        var readable: Boolean,
+        var editable: Boolean
+    ) : AttValue {
+        internal constructor(editable: Boolean) : this(editable, editable)
+
         override fun has(name: String): Boolean {
-            return if ("Write" == name) {
-                editable
-            } else {
-                true
+            return when {
+                name.equals("Write", ignoreCase = true) -> editable
+                name.equals("Delete", ignoreCase = true) -> editable
+                name.equals("Read", ignoreCase = true) -> readable
+                else -> false
             }
         }
     }

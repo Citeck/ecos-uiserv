@@ -5,6 +5,7 @@ import jakarta.validation.constraints.NotNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import ru.citeck.ecos.apps.app.domain.handler.ArtifactDeployMeta;
@@ -342,17 +343,28 @@ public class MenuService {
     }
 
     public boolean canWriteToWorkspace(String workspaceId) {
-        return workspaceId == null
-            || workspaceId.isEmpty()
-            || DEFAULT_WORKSPACE_ID.equals(workspaceId)
-            || AuthContext.isRunAsSystemOrAdmin()
-            || workspaceService.isUserManagerOf(AuthContext.getCurrentRunAsUser(), workspaceId);
+        if (AuthContext.isRunAsSystemOrAdmin()) {
+            return true;
+        }
+        if (StringUtils.isBlank(workspaceId) || workspaceService.isWorkspaceWithGlobalEntities(workspaceId)) {
+            return false;
+        }
+        String currentUser = AuthContext.getCurrentRunAsUser();
+        if (StringUtils.isBlank(currentUser)) {
+            return false;
+        }
+        return workspaceService.getArtifactsWritePermission(currentUser, workspaceId, "menu");
     }
 
     private void checkWorkspaceAccess(String workspaceId, boolean newMenu) {
+        checkWorkspaceAccess(workspaceId, newMenu ? "create" : "change");
+    }
+
+    private void checkWorkspaceAccess(String workspaceId, String action) {
         if (!canWriteToWorkspace(workspaceId)) {
-            var action = newMenu ? "create" : "change";
-            throw new RuntimeException("You can't " + action + " menu in workspace " + workspaceId);
+            throw new AccessDeniedException(
+                "Permission denied. You can't " + action + " menu in workspace '" + workspaceId + "'"
+            );
         }
     }
 
@@ -456,10 +468,15 @@ public class MenuService {
     }
 
     public void delete(IdInWs menuId) {
-        if (StringUtils.isBlank(menuId.getId()) || isDefaultMenu(menuId.getId())) {
+        if (menuId == null || StringUtils.isBlank(menuId.getId())) {
             return;
         }
-        menuDao.deleteByExtIdAndWorkspace(menuId.getId(), normalizeWorkspace(menuId.getWorkspace()));
+        String workspace = normalizeWorkspace(menuId.getWorkspace());
+        checkWorkspaceAccess(workspace, "delete");
+        if (isDefaultMenu(menuId.getId())) {
+            return;
+        }
+        menuDao.deleteByExtIdAndWorkspace(menuId.getId(), workspace);
     }
 
     public void addOnChangeListener(BiConsumer<MenuDto, MenuDto> listener) {

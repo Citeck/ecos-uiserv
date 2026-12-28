@@ -10,6 +10,7 @@ import ru.citeck.ecos.commons.data.ObjectData
 import ru.citeck.ecos.commons.data.entity.EntityMeta
 import ru.citeck.ecos.commons.data.entity.EntityWithMeta
 import ru.citeck.ecos.commons.json.Json.mapper
+import ru.citeck.ecos.config.lib.consumer.bean.EcosConfig
 import ru.citeck.ecos.context.lib.auth.AuthContext
 import ru.citeck.ecos.model.lib.utils.ModelUtils
 import ru.citeck.ecos.model.lib.workspace.WorkspaceService
@@ -59,6 +60,9 @@ class DashboardService(
     }
 
     private lateinit var searchConv: JpaSearchConverter<DashboardEntity>
+
+    @EcosConfig("restrict-access-to-edit-dashboard")
+    var restrictAccessToEditDashboard: Boolean = false
 
     private val changeListeners: MutableList<BiConsumer<DashboardDto?, DashboardDto>> = CopyOnWriteArrayList()
 
@@ -191,15 +195,86 @@ class DashboardService(
         return workspaceService.isUserMemberOf(user, workspace)
     }
 
+    private fun canManageDashboard(workspace: String?, authority: String?): Boolean {
+        if (AuthContext.isRunAsSystemOrAdmin()) {
+            return true
+        }
+        if (restrictAccessToEditDashboard) {
+            return false
+        }
+        val currentUser = AuthContext.getCurrentRunAsUser()
+        if (currentUser.isBlank()) {
+            return false
+        }
+        val normalizedWs = normalizeWs(workspace)
+        val normalizedAuthority = authority?.trim() ?: ""
+        if (normalizedAuthority.isNotEmpty()) {
+            if (!normalizedAuthority.equals(currentUser, ignoreCase = true)) {
+                return false
+            }
+            if (normalizedWs.isEmpty()) {
+                return true
+            }
+            return !workspaceService.isWorkspaceWithGlobalEntities(normalizedWs) &&
+                workspaceService.isUserMemberOf(currentUser, normalizedWs)
+        }
+        if (normalizedWs.isEmpty()) {
+            return false
+        }
+        return workspaceService.getArtifactsWritePermission(currentUser, normalizedWs, "dashboard")
+    }
+
+    fun canWriteDashboard(dashboard: DashboardDto): Boolean {
+        if (dashboard.id.isBlank()) {
+            return false
+        }
+        if (normalizeWs(dashboard.workspace).isEmpty() &&
+            dashboard.authority.isBlank() &&
+            DEFAULT_DASHBOARDS.contains(dashboard.id) &&
+            AuthContext.isNotRunAsSystemOrAdmin()
+        ) {
+            return false
+        }
+        return canManageDashboard(dashboard.workspace, dashboard.authority)
+    }
+
+    fun canDeleteDashboard(dashboard: DashboardDto): Boolean {
+        if (dashboard.id.isBlank()) {
+            return false
+        }
+        if (DEFAULT_DASHBOARDS.contains(dashboard.id) && AuthContext.isNotRunAsSystem()) {
+            return false
+        }
+        return canManageDashboard(dashboard.workspace, dashboard.authority)
+    }
+
+    fun checkWriteAccess(dashboard: DashboardDto) {
+        if (!canWriteDashboard(dashboard)) {
+            throw AccessDeniedException(
+                "Permission denied. You can't change dashboard '${dashboard.id}' in workspace '${normalizeWs(dashboard.workspace)}'"
+            )
+        }
+    }
+
     fun saveDashboard(dashboard: DashboardDto): DashboardDto {
         val fixedDto = prepareDashboardForSave(dashboard)
         val entityBefore = findEntityForDto(fixedDto)
+        if (entityBefore != null && !canManageDashboard(entityBefore.workspace, entityBefore.authority)) {
+            throw AccessDeniedException(
+                "Permission denied. You can't change dashboard '${entityBefore.extId}' in workspace '${normalizeWs(entityBefore.workspace)}'"
+            )
+        }
         return persistDashboard(fixedDto, entityBefore)
     }
 
     fun saveDashboardIfNotUserModified(dashboard: DashboardDto): Optional<DashboardDto> {
         val fixedDto = prepareDashboardForSave(dashboard)
         val entityBefore = findEntityForDto(fixedDto)
+        if (entityBefore != null && !canManageDashboard(entityBefore.workspace, entityBefore.authority)) {
+            throw AccessDeniedException(
+                "Permission denied. You can't change dashboard '${entityBefore.extId}' in workspace '${normalizeWs(entityBefore.workspace)}'"
+            )
+        }
         if (entityBefore != null && isUserModified(entityBefore)) {
             return Optional.empty()
         }
@@ -207,7 +282,18 @@ class DashboardService(
     }
 
     private fun prepareDashboardForSave(dashboard: DashboardDto): DashboardDto {
-        var fixedDto = updateAuthority(dashboard)
+        val normalizedWs = normalizeWs(dashboard.workspace)
+        val normalizedDashboard = if (normalizedWs != dashboard.workspace) {
+            dashboard.copy().withWorkspace(normalizedWs).build()
+        } else {
+            dashboard
+        }
+
+        if (AuthContext.isNotRunAsSystemOrAdmin() && restrictAccessToEditDashboard) {
+            throw AccessDeniedException("Permission denied. Dashboard editing is restricted to administrators")
+        }
+
+        val fixedDto = updateAuthority(normalizedDashboard)
 
         if (fixedDto.workspace.isEmpty() &&
             fixedDto.authority.isEmpty() &&
@@ -217,9 +303,6 @@ class DashboardService(
             error("Permission denied. You can't change default dashboard ${fixedDto.id}")
         }
 
-        if (fixedDto.workspace == DEFAULT_WORKSPACE_ID) {
-            fixedDto = fixedDto.copy().withWorkspace("").build()
-        }
         return fixedDto
     }
 
@@ -251,21 +334,39 @@ class DashboardService(
     }
 
     private fun updateAuthority(dashboard: DashboardDto): DashboardDto {
-
-        val currentUserLogin = getCurrentUserLogin()
-        val authority = dashboard.authority
-
-        if (AuthContext.isRunAsSystemOrAdmin() || currentUserLogin == authority) {
+        if (AuthContext.isRunAsSystemOrAdmin()) {
             return dashboard
         }
 
-        if (StringUtils.isBlank(authority)) {
-            val ws = dashboard.workspace
-            if (ws.isEmpty() || !workspaceService.isUserManagerOf(currentUserLogin, ws)) {
+        val currentUserLogin = getCurrentUserLogin()
+        val ws = normalizeWs(dashboard.workspace)
+        if (ws.isNotEmpty() &&
+            (
+                workspaceService.isWorkspaceWithGlobalEntities(ws) ||
+                    !workspaceService.isUserMemberOf(currentUserLogin, ws)
+                )
+        ) {
+            throw AccessDeniedException(
+                "Permission denied. You can't change dashboard '${dashboard.id}' in workspace '$ws'"
+            )
+        }
+
+        val authority = dashboard.authority.trim()
+        if (authority.equals(currentUserLogin, ignoreCase = true)) {
+            return if (authority != dashboard.authority) {
+                dashboard.copy().withAuthority(authority).build()
+            } else {
+                dashboard
+            }
+        }
+
+        if (authority.isEmpty()) {
+            if (ws.isEmpty() || !workspaceService.getArtifactsWritePermission(currentUserLogin, ws, "dashboard")) {
                 return dashboard.copy().withAuthority(currentUserLogin).build()
             }
             return dashboard
         }
+
         throw AccessDeniedException(
             "User '" + currentUserLogin + "' can only change his dashboard. " +
                 "But tried to change dashboard for authority '" + authority + "'"
@@ -273,9 +374,9 @@ class DashboardService(
     }
 
     private fun getCurrentUserLogin(): String {
-        val currentUserLogin = AuthContext.getCurrentUser()
-        if (currentUserLogin.isEmpty()) {
-            throw RuntimeException("User is not authenticated")
+        val currentUserLogin = AuthContext.getCurrentRunAsUser()
+        if (currentUserLogin.isBlank()) {
+            throw AccessDeniedException("User is not authenticated")
         }
         return currentUserLogin
     }
@@ -286,7 +387,30 @@ class DashboardService(
         }
         // Rows for the default workspace are persisted with workspace="" (see saveDashboard),
         // so normalize blank/default to "" to avoid silent miss on lookup.
-        repo.findByExtIdAndWorkspace(id, normalizeWs(workspace)).ifPresent { entity -> repo.delete(entity) }
+        val normalizedWs = normalizeWs(workspace)
+        if (!AuthContext.isRunAsSystemOrAdmin()) {
+            if (restrictAccessToEditDashboard) {
+                throw AccessDeniedException("Permission denied. Dashboard editing is restricted to administrators")
+            }
+            val currentUser = getCurrentUserLogin()
+            if (normalizedWs.isNotEmpty() &&
+                (
+                    workspaceService.isWorkspaceWithGlobalEntities(normalizedWs) ||
+                        !workspaceService.isUserMemberOf(currentUser, normalizedWs)
+                    )
+            ) {
+                throw AccessDeniedException(
+                    "Permission denied. You can't delete dashboard '$id' in workspace '$normalizedWs'"
+                )
+            }
+        }
+        val entity = repo.findByExtIdAndWorkspace(id, normalizedWs).orElse(null) ?: return
+        if (!canManageDashboard(entity.workspace, entity.authority)) {
+            throw AccessDeniedException(
+                "Permission denied. You can't delete dashboard '$id' in workspace '$normalizedWs'"
+            )
+        }
+        repo.delete(entity)
     }
 
     private fun getEntityForUser(
@@ -471,7 +595,8 @@ class DashboardService(
     }
 
     private fun getAuthorityFromDto(dto: DashboardDto): String? {
-        return if (StringUtils.isBlank(dto.authority)) null else dto.authority
+        val authority = dto.authority.trim()
+        return if (authority.isEmpty()) null else authority.lowercase(Locale.ENGLISH)
     }
 
     private fun getAppliedToRefFromDto(dto: DashboardDto): EntityRef {
@@ -484,7 +609,7 @@ class DashboardService(
 
     private fun mapToEntity(dto: DashboardDto, entity: DashboardEntity?): DashboardEntity {
 
-        var entityRes = entity ?: findEntityForDto(dto)
+        var entityRes = entity
 
         val appliedToRef = getAppliedToRefFromDto(dto)
 

@@ -8,6 +8,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Component;
 import ru.citeck.ecos.commons.data.ObjectData;
 import ru.citeck.ecos.commons.json.Json;
@@ -21,6 +22,7 @@ import ru.citeck.ecos.records2.predicate.model.Predicate;
 import ru.citeck.ecos.records3.record.atts.dto.LocalRecordAtts;
 import ru.citeck.ecos.records3.record.dao.AbstractRecordsDao;
 import ru.citeck.ecos.records3.record.atts.schema.annotation.AttName;
+import ru.citeck.ecos.records3.record.atts.value.AttValue;
 import ru.citeck.ecos.commons.data.DataValue;
 import ru.citeck.ecos.records3.record.dao.atts.RecordAttsDao;
 import ru.citeck.ecos.records3.record.dao.delete.DelStatus;
@@ -69,7 +71,7 @@ public class DashboardRecords extends AbstractRecordsDao
     public void init() {
         dashboardService.addChangeListener((before, after) ->
             recordEventsService.emitRecChanged(before, after, getId(),
-                dto -> new DashboardRecord(dto, workspaceService)));
+                dto -> new DashboardRecord(dto, workspaceService, dashboardService)));
     }
 
     @NotNull
@@ -93,10 +95,16 @@ public class DashboardRecords extends AbstractRecordsDao
         Optional<DashboardDto> dashboardDto = Optional.empty();
         if (!record.getId().isBlank()) {
             IdInWs idInWs = workspaceService.convertToIdInWs(record.getId());
+            if (!WorkspaceScopingUtils.isArtifactReadable(workspaceService, idInWs.getWorkspace())) {
+                throw new AccessDeniedException(
+                    "Permission denied. You can't change dashboard '" + record.getId() + "'"
+                );
+            }
             dashboardDto = dashboardService.getDashboardById(idInWs.getId(), idInWs.getWorkspace());
             if (dashboardDto.isEmpty()) {
                 throw new IllegalArgumentException("Dashboard with id '" + record.getId() + "' is not found!");
             }
+            dashboardService.checkWriteAccess(dashboardDto.get());
         }
         if (dashboardDto.isEmpty()) {
             String newId = record.getAtt("id", "");
@@ -104,7 +112,9 @@ public class DashboardRecords extends AbstractRecordsDao
                 // newId comes from the mutation payload (not the record ref), so it carries no
                 // workspace prefix to parse — take the workspace from the payload's explicit field.
                 String wsForLookup = record.getAtt("workspace", "");
-                dashboardDto = dashboardService.getDashboardById(newId, wsForLookup);
+                if (WorkspaceScopingUtils.isArtifactReadable(workspaceService, wsForLookup)) {
+                    dashboardDto = dashboardService.getDashboardById(newId, wsForLookup);
+                }
             }
         }
 
@@ -120,6 +130,7 @@ public class DashboardRecords extends AbstractRecordsDao
 
         if (!idBefore.isBlank()
                 && !idBefore.equals(toMutate.getId())
+                && WorkspaceScopingUtils.isArtifactReadable(workspaceService, toMutate.getWorkspace())
                 && dashboardService.getDashboardById(toMutate.getId(), toMutate.getWorkspace()).isPresent()
         ) {
             throw new RuntimeException("Record with id '" + toMutate.getId() + "' already exists");
@@ -146,7 +157,7 @@ public class DashboardRecords extends AbstractRecordsDao
         }
 
         return dashboardService.getDashboardWithMeta(idInWs.getId(), idInWs.getWorkspace())
-            .map(wm -> new DashboardRecord(wm, authoritiesApi, workspaceService))
+            .map(wm -> new DashboardRecord(wm, authoritiesApi, workspaceService, dashboardService))
             .orElse(null);
     }
 
@@ -172,7 +183,7 @@ public class DashboardRecords extends AbstractRecordsDao
                 recordsQuery.getSortBy(),
                 skipWorkspaceScoping
             ).stream()
-                .map(wm -> new DashboardRecord(wm, authoritiesApi, workspaceService))
+                .map(wm -> new DashboardRecord(wm, authoritiesApi, workspaceService, dashboardService))
                 .collect(Collectors.toList());
 
             RecsQueryRes<DashboardRecord> result = new RecsQueryRes<>();
@@ -191,7 +202,7 @@ public class DashboardRecords extends AbstractRecordsDao
             RecsQueryRes<DashboardRecord> result = new RecsQueryRes<>();
             result.setRecords(dashboardService.getAllDashboards()
                 .stream()
-                .map(dto -> new DashboardRecord(dto, workspaceService))
+                .map(dto -> new DashboardRecord(dto, workspaceService, dashboardService))
                 .collect(Collectors.toList()));
 
             return result;
@@ -217,7 +228,7 @@ public class DashboardRecords extends AbstractRecordsDao
             query.workspace,
             query.expandType,
             query.includeForAll
-        ).map(dto -> new DashboardRecord(dto, workspaceService));
+        ).map(dto -> new DashboardRecord(dto, workspaceService, dashboardService));
 
         return dashboard.map(RecsQueryRes::of).orElseGet(RecsQueryRes::new);
     }
@@ -236,6 +247,8 @@ public class DashboardRecords extends AbstractRecordsDao
         private final EcosAuthoritiesApi authoritiesApi;
         @Nullable
         private final WorkspaceService workspaceService;
+        @Nullable
+        private final DashboardService dashboardService;
 
         DashboardRecord() {
             this.createdDate = null;
@@ -244,15 +257,22 @@ public class DashboardRecords extends AbstractRecordsDao
             this.lastModifiedBy = null;
             this.authoritiesApi = null;
             this.workspaceService = null;
+            this.dashboardService = null;
         }
 
         // Mutation-only: workspaceService is null, so getRef() yields an un-prefixed id.
-        // Do not use for read/query results — use the (dto, workspaceService) overload there.
+        // Do not use for read/query results — use the (dto, workspaceService, dashboardService) overload there.
         DashboardRecord(DashboardDto dto) {
-            this(dto, null);
+            this(dto, null, null);
         }
 
         DashboardRecord(DashboardDto dto, @Nullable WorkspaceService workspaceService) {
+            this(dto, workspaceService, null);
+        }
+
+        DashboardRecord(DashboardDto dto,
+                        @Nullable WorkspaceService workspaceService,
+                        @Nullable DashboardService dashboardService) {
             super(dto);
             this.createdDate = null;
             this.lastModifiedDate = null;
@@ -260,11 +280,19 @@ public class DashboardRecords extends AbstractRecordsDao
             this.lastModifiedBy = null;
             this.authoritiesApi = null;
             this.workspaceService = workspaceService;
+            this.dashboardService = dashboardService;
         }
 
         DashboardRecord(EntityWithMeta<DashboardDto> withMeta,
                         @Nullable EcosAuthoritiesApi authoritiesApi,
                         @Nullable WorkspaceService workspaceService) {
+            this(withMeta, authoritiesApi, workspaceService, null);
+        }
+
+        DashboardRecord(EntityWithMeta<DashboardDto> withMeta,
+                        @Nullable EcosAuthoritiesApi authoritiesApi,
+                        @Nullable WorkspaceService workspaceService,
+                        @Nullable DashboardService dashboardService) {
             super(withMeta.getEntity());
             this.createdDate = withMeta.getMeta().getCreated();
             this.lastModifiedDate = withMeta.getMeta().getModified();
@@ -272,6 +300,7 @@ public class DashboardRecords extends AbstractRecordsDao
             this.lastModifiedBy = withMeta.getMeta().getModifier();
             this.authoritiesApi = authoritiesApi;
             this.workspaceService = workspaceService;
+            this.dashboardService = dashboardService;
         }
 
         // Record id carries the workspace prefix (<wsSystemId>:localId) for workspace-scoped
@@ -337,6 +366,28 @@ public class DashboardRecords extends AbstractRecordsDao
 
         public EntityRef getWorkspaceRef() {
             return WorkspaceRefUtils.getWorkspaceRefOrDefault(getWorkspace());
+        }
+
+        @JsonIgnore
+        public AttValue getPermissions() {
+            return new DashboardPermissions();
+        }
+
+        public class DashboardPermissions implements AttValue {
+
+            @Override
+            public boolean has(@NotNull String name) {
+                if ("write".equalsIgnoreCase(name)) {
+                    return dashboardService != null && dashboardService.canWriteDashboard(build());
+                }
+                if ("delete".equalsIgnoreCase(name)) {
+                    return dashboardService != null && dashboardService.canDeleteDashboard(build());
+                }
+                if ("read".equalsIgnoreCase(name)) {
+                    return !DashboardRecord.this.getId().isBlank();
+                }
+                return false;
+            }
         }
 
         @JsonProperty("_content")

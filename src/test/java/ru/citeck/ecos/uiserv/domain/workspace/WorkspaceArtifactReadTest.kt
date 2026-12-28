@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
+import org.springframework.security.access.AccessDeniedException
 import ru.citeck.ecos.commons.data.ObjectData
 import ru.citeck.ecos.commons.data.entity.EntityWithMeta
 import ru.citeck.ecos.commons.json.Json
@@ -87,6 +88,9 @@ class WorkspaceArtifactReadTest : MenuTestBase() {
                 val export = String(Base64.getDecoder().decode(encodedExport), Charsets.UTF_8)
                 assertThat(export).doesNotContain(ARTIFACT)
                 assertThat(records.getAtt(ref, "permissions._has.Write?bool").asBoolean()).isFalse()
+                if (source == "dashboard" || source == "menu") {
+                    assertThat(records.getAtt(ref, "permissions._has.Delete?bool").asBoolean()).isFalse()
+                }
             }
         }
     }
@@ -115,17 +119,45 @@ class WorkspaceArtifactReadTest : MenuTestBase() {
     }
 
     @Test
-    fun globalMenuAndDefaultTemplateKeepExistingWriteRules() {
+    fun globalMenuRequiresAdminForWriteAndDeleteWhileDefaultTemplateStaysProtected() {
         deployMenuArtifacts()
+        val global = EntityRef.create("menu", "$ARTIFACT-global")
+        val templateId = MenuService.DEFAULT_MENUS.first {
+            menuService.getMenu(IdInWs.create(it)).isPresent
+        }
+        val template = EntityRef.create("menu", templateId)
+
         AuthContext.runAs("outsider", listOf(AuthRole.USER)) {
-            val global = EntityRef.create("menu", "$ARTIFACT-global")
             assertThat(records.getAtt(global, "?json").toString()).contains(ARTIFACT)
-            assertThat(records.getAtt(global, "permissions._has.Write?bool").asBoolean()).isTrue()
-            val templateId = MenuService.DEFAULT_MENUS.first {
-                menuService.getMenu(IdInWs.create(it)).isPresent
-            }
-            val template = EntityRef.create("menu", templateId)
+            assertThat(records.getAtt(global, "permissions._has.Read?bool").asBoolean()).isTrue()
+            assertThat(records.getAtt(global, "permissions._has.Write?bool").asBoolean()).isFalse()
+            assertThat(records.getAtt(global, "permissions._has.Delete?bool").asBoolean()).isFalse()
+            assertThatThrownBy {
+                records.mutate(global, mapOf("type" to "changed"))
+            }.isInstanceOf(AccessDeniedException::class.java)
+                .hasMessageContaining("can't change menu")
+            assertThatThrownBy {
+                records.delete(global)
+            }.isInstanceOf(AccessDeniedException::class.java)
+                .hasMessageContaining("can't delete menu")
+
+            assertThat(records.getAtt(template, "permissions._has.Read?bool").asBoolean()).isTrue()
             assertThat(records.getAtt(template, "permissions._has.Write?bool").asBoolean()).isFalse()
+            assertThat(records.getAtt(template, "permissions._has.Delete?bool").asBoolean()).isFalse()
+        }
+
+        AuthContext.runAs("admin", listOf(AuthRole.ADMIN)) {
+            assertThat(records.getAtt(global, "permissions._has.Write?bool").asBoolean()).isTrue()
+            assertThat(records.getAtt(global, "permissions._has.Delete?bool").asBoolean()).isTrue()
+            assertThat(records.getAtt(template, "permissions._has.Write?bool").asBoolean()).isFalse()
+            assertThat(records.getAtt(template, "permissions._has.Delete?bool").asBoolean()).isFalse()
+        }
+
+        AuthContext.runAsSystem {
+            assertThat(records.getAtt(global, "permissions._has.Write?bool").asBoolean()).isTrue()
+            assertThat(records.getAtt(global, "permissions._has.Delete?bool").asBoolean()).isTrue()
+            assertThat(records.getAtt(template, "permissions._has.Write?bool").asBoolean()).isFalse()
+            assertThat(records.getAtt(template, "permissions._has.Delete?bool").asBoolean()).isFalse()
         }
     }
 

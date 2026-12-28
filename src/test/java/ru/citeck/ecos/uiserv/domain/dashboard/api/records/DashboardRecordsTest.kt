@@ -1,6 +1,7 @@
 package ru.citeck.ecos.uiserv.domain.dashboard.api.records
 
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -9,9 +10,11 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.security.access.AccessDeniedException
 import ru.citeck.ecos.apps.app.service.LocalAppService
 import ru.citeck.ecos.commons.data.ObjectData
 import ru.citeck.ecos.commons.json.Json
+import ru.citeck.ecos.config.lib.service.EcosConfigServiceFactory
 import ru.citeck.ecos.context.lib.auth.AuthContext
 import ru.citeck.ecos.context.lib.auth.AuthRole
 import ru.citeck.ecos.model.lib.utils.ModelUtils
@@ -24,6 +27,7 @@ import ru.citeck.ecos.uiserv.domain.dashdoard.api.records.DashboardRecords.Query
 import ru.citeck.ecos.uiserv.domain.dashdoard.dto.DashboardDto
 import ru.citeck.ecos.uiserv.domain.dashdoard.service.DashboardService
 import ru.citeck.ecos.webapp.api.entity.EntityRef
+import ru.citeck.ecos.webapp.lib.spring.context.WorkspaceApiMock
 import ru.citeck.ecos.webapp.lib.spring.test.extension.EcosSpringExtension
 import java.util.Base64
 import kotlin.collections.ArrayList
@@ -40,6 +44,10 @@ class DashboardRecordsTest {
     lateinit var localAppService: LocalAppService
     @Autowired
     lateinit var workspaceService: WorkspaceService
+    @Autowired
+    lateinit var workspaceApiMock: WorkspaceApiMock
+    @Autowired
+    lateinit var ecosConfigServiceFactory: EcosConfigServiceFactory
 
     val data = ArrayList<DashboardDto>()
 
@@ -430,6 +438,200 @@ class DashboardRecordsTest {
             assertThat(uploaded.typeRef.getLocalId())
                 .isEqualTo(workspaceService.addWsPrefixToId("ws-type", targetWs))
             assertThat(dashboardService.getDashboardById("uploaded-$idx", "")).isEmpty()
+        }
+    }
+
+    @Test
+    fun `authorization enforces delete mutate permissions and restrict-access-to-edit-dashboard config`() {
+        val ws = "auth-test-ws"
+        workspaceApiMock.addMember(ws, "alice")
+        workspaceApiMock.addMember(ws, "manager")
+        workspaceApiMock.addManager(ws, "manager")
+
+        val sharedGlobalRef = AuthContext.runAs("admin", listOf(AuthRole.ADMIN)) {
+            recordsService.mutate(
+                RecordAtts(
+                    EntityRef.valueOf("dashboard@"),
+                    ObjectData.create(
+                        mapOf(
+                            "id" to "auth-global-shared",
+                            "typeRef" to "emodel/type@auth-test-type",
+                            "config" to mapOf("v" to "global")
+                        )
+                    )
+                )
+            )
+        }
+        val sharedWsRef = AuthContext.runAs("admin", listOf(AuthRole.ADMIN)) {
+            recordsService.mutate(
+                RecordAtts(
+                    EntityRef.valueOf("dashboard@"),
+                    ObjectData.create(
+                        mapOf(
+                            "id" to "auth-ws-shared",
+                            "workspace" to ws,
+                            "typeRef" to "emodel/type@auth-test-type",
+                            "config" to mapOf("v" to "ws")
+                        )
+                    )
+                )
+            )
+        }
+        val bobPersonalRef = AuthContext.runAs("bob", listOf(AuthRole.USER)) {
+            recordsService.mutate(
+                RecordAtts(
+                    EntityRef.valueOf("dashboard@"),
+                    ObjectData.create(
+                        mapOf(
+                            "id" to "auth-bob-personal",
+                            "typeRef" to "emodel/type@auth-test-type",
+                            "config" to mapOf("v" to "bob")
+                        )
+                    )
+                )
+            )
+        }
+
+        // Alice (ordinary user / workspace member) cannot delete or mutate shared/global/ws or Bob's personal dashboard
+        val alicePersonalRef = AuthContext.runAs("alice", listOf(AuthRole.USER)) {
+            assertThat(recordsService.getAtt(sharedGlobalRef, "permissions._has.Read?bool").asBoolean()).isTrue()
+            assertThat(recordsService.getAtt(sharedGlobalRef, "permissions._has.Write?bool").asBoolean()).isFalse()
+            assertThat(recordsService.getAtt(sharedGlobalRef, "permissions._has.Delete?bool").asBoolean()).isFalse()
+
+            assertThat(recordsService.getAtt(sharedWsRef, "permissions._has.Read?bool").asBoolean()).isTrue()
+            assertThat(recordsService.getAtt(sharedWsRef, "permissions._has.Write?bool").asBoolean()).isFalse()
+            assertThat(recordsService.getAtt(sharedWsRef, "permissions._has.Delete?bool").asBoolean()).isFalse()
+
+            assertThat(recordsService.getAtt(bobPersonalRef, "permissions._has.Write?bool").asBoolean()).isFalse()
+            assertThat(recordsService.getAtt(bobPersonalRef, "permissions._has.Delete?bool").asBoolean()).isFalse()
+
+            assertThatThrownBy { recordsService.delete(sharedGlobalRef) }
+                .isInstanceOf(AccessDeniedException::class.java)
+            assertThatThrownBy { recordsService.delete(sharedWsRef) }
+                .isInstanceOf(AccessDeniedException::class.java)
+            assertThatThrownBy { recordsService.delete(bobPersonalRef) }
+                .isInstanceOf(AccessDeniedException::class.java)
+            assertThatThrownBy { recordsService.mutate(sharedGlobalRef, mapOf("config" to mapOf("v" to "hack"))) }
+                .isInstanceOf(AccessDeniedException::class.java)
+            assertThatThrownBy { recordsService.mutate(sharedWsRef, mapOf("config" to mapOf("v" to "hack"))) }
+                .isInstanceOf(AccessDeniedException::class.java)
+            assertThatThrownBy { recordsService.mutate(bobPersonalRef, mapOf("config" to mapOf("v" to "hack"))) }
+                .isInstanceOf(AccessDeniedException::class.java)
+
+            // Alice CAN create, mutate, and inspect permissions on her own personal dashboard
+            val created = recordsService.mutate(
+                RecordAtts(
+                    EntityRef.valueOf("dashboard@"),
+                    ObjectData.create(
+                        mapOf(
+                            "id" to "auth-alice-personal",
+                            "typeRef" to "emodel/type@auth-test-type",
+                            "config" to mapOf("v" to "alice")
+                        )
+                    )
+                )
+            )
+            assertThat(recordsService.getAtt(created, "permissions._has.Read?bool").asBoolean()).isTrue()
+            assertThat(recordsService.getAtt(created, "permissions._has.Write?bool").asBoolean()).isTrue()
+            assertThat(recordsService.getAtt(created, "permissions._has.Delete?bool").asBoolean()).isTrue()
+            recordsService.mutate(created, mapOf("config" to mapOf("v" to "alice-v2")))
+            created
+        }
+
+        // Workspace manager can edit and delete shared workspace dashboard
+        AuthContext.runAs("manager", listOf(AuthRole.USER)) {
+            assertThat(recordsService.getAtt(sharedWsRef, "permissions._has.Write?bool").asBoolean()).isTrue()
+            assertThat(recordsService.getAtt(sharedWsRef, "permissions._has.Delete?bool").asBoolean()).isTrue()
+            recordsService.mutate(sharedWsRef, mapOf("config" to mapOf("v" to "ws-v2")))
+        }
+
+        // Enabling cfg@restrict-access-to-edit-dashboard blocks non-admins even on their own personal dashboard
+        try {
+            ecosConfigServiceFactory.inMemConfigProvider.setConfig("restrict-access-to-edit-dashboard", true)
+            assertThat(recordsService.getAtt("cfg@restrict-access-to-edit-dashboard", "value?bool").asBoolean()).isTrue()
+            assertThat(dashboardService.restrictAccessToEditDashboard).isTrue()
+
+            AuthContext.runAs("alice", listOf(AuthRole.USER)) {
+                assertThat(recordsService.getAtt(alicePersonalRef, "permissions._has.Write?bool").asBoolean()).isFalse()
+                assertThat(recordsService.getAtt(alicePersonalRef, "permissions._has.Delete?bool").asBoolean()).isFalse()
+                assertThatThrownBy { recordsService.mutate(alicePersonalRef, mapOf("config" to mapOf("v" to "blocked"))) }
+                    .isInstanceOf(AccessDeniedException::class.java)
+                assertThatThrownBy { recordsService.delete(alicePersonalRef) }
+                    .isInstanceOf(AccessDeniedException::class.java)
+            }
+
+            // Admin can still mutate while restriction is active
+            AuthContext.runAs("admin", listOf(AuthRole.ADMIN)) {
+                assertThat(recordsService.getAtt(sharedGlobalRef, "permissions._has.Write?bool").asBoolean()).isTrue()
+                assertThat(recordsService.getAtt(sharedGlobalRef, "permissions._has.Delete?bool").asBoolean()).isTrue()
+                recordsService.mutate(sharedGlobalRef, mapOf("config" to mapOf("v" to "admin-v2")))
+            }
+        } finally {
+            ecosConfigServiceFactory.inMemConfigProvider.setConfig("restrict-access-to-edit-dashboard", false)
+        }
+
+        // Once restriction is disabled again, Alice can delete (reset) her own personal dashboard
+        AuthContext.runAs("alice", listOf(AuthRole.USER)) {
+            recordsService.delete(alicePersonalRef)
+            assertThat(dashboardService.getDashboardById(alicePersonalRef.getLocalId(), "")).isEmpty()
+        }
+    }
+
+    @Test
+    fun `updating personal typeRef and appliedToRef dashboards with mixed-case authority updates existing row without duplicates`() {
+        val typeRef = EntityRef.valueOf("emodel/type@mixed-case-auth-type")
+        val appliedToRef = EntityRef.valueOf("workspace://SpaceStore/mixed-case-rec-1")
+
+        AuthContext.runAs("alice", listOf(AuthRole.USER)) {
+            val typeCreated = dashboardService.saveDashboard(
+                DashboardDto.create()
+                    .withId("alice-mixed-type-dash")
+                    .withTypeRef(typeRef)
+                    .withAuthority("alice")
+                    .withConfig(ObjectData.create("""{"version":"v1"}"""))
+                    .build()
+            )
+            val typeUpdated = dashboardService.saveDashboard(
+                typeCreated.copy()
+                    .withAuthority("ALICE")
+                    .withConfig(ObjectData.create("""{"version":"v2"}"""))
+                    .build()
+            )
+            assertThat(typeUpdated.id).isEqualTo(typeCreated.id)
+            assertThat(typeUpdated.authority).isEqualTo("alice")
+            assertThat(typeUpdated.config["version"].asText()).isEqualTo("v2")
+
+            val appliedCreated = dashboardService.saveDashboard(
+                DashboardDto.create()
+                    .withId("alice-mixed-applied-dash")
+                    .withAppliedToRef(appliedToRef)
+                    .withAuthority("alice")
+                    .withConfig(ObjectData.create("""{"version":"a1"}"""))
+                    .build()
+            )
+            val appliedUpdated = dashboardService.saveDashboard(
+                appliedCreated.copy()
+                    .withAuthority("ALICE")
+                    .withConfig(ObjectData.create("""{"version":"a2"}"""))
+                    .build()
+            )
+            assertThat(appliedUpdated.id).isEqualTo(appliedCreated.id)
+            assertThat(appliedUpdated.authority).isEqualTo("alice")
+            assertThat(appliedUpdated.config["version"].asText()).isEqualTo("a2")
+        }
+
+        AuthContext.runAsSystem {
+            val all = dashboardService.getAllDashboards()
+            val matchingType = all.filter { it.typeRef == typeRef && it.authority == "alice" }
+            assertThat(matchingType).hasSize(1)
+            assertThat(matchingType.single().id).isEqualTo("alice-mixed-type-dash")
+            assertThat(matchingType.single().config["version"].asText()).isEqualTo("v2")
+
+            val expectedAppliedRef = appliedToRef.withAppName("alfresco")
+            val matchingApplied = all.filter { it.appliedToRef == expectedAppliedRef && it.authority == "alice" }
+            assertThat(matchingApplied).hasSize(1)
+            assertThat(matchingApplied.single().id).isEqualTo("alice-mixed-applied-dash")
+            assertThat(matchingApplied.single().config["version"].asText()).isEqualTo("a2")
         }
     }
 
